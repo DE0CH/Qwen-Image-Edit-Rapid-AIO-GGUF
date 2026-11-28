@@ -1,6 +1,8 @@
 name: Deploy
 
 on:
+  push:
+    branches: [lora-support]
   workflow_dispatch:
     inputs:
       warmup:
@@ -14,6 +16,7 @@ concurrency:
 
 jobs:
   deploy-modal:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Fix whitespace in Modal credentials and retry deployment') }}
     name: Deploy backend to Modal
     runs-on: ubuntu-latest
     env:
@@ -66,6 +69,20 @@ jobs:
           pip install modal pillow
           pip check
 
+      - name: Normalize Modal API credentials
+        if: steps.creds.outputs.configured == 'true'
+        run: |
+          python - <<'PY'
+          import os
+          for key, prefix in (("MODAL_TOKEN_ID", "ak-"), ("MODAL_TOKEN_SECRET", "as-")):
+              value = os.environ.get(key, "").strip()
+              if not value.startswith(prefix) or any(c.isspace() for c in value):
+                  raise SystemExit(f"{key} is invalid; replace it in GitHub Secrets")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+                  env.write(f"{key}={value}\n")
+          print("Modal API credential format verified")
+          PY
+
       - name: Deploy to Modal
         if: steps.creds.outputs.configured == 'true'
         id: deploy
@@ -82,7 +99,7 @@ jobs:
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Warm up model (first run downloads weights)
-        if: steps.creds.outputs.configured == 'true' && inputs.warmup
+        if: steps.creds.outputs.configured == 'true' && (github.event_name == 'push' || inputs.warmup)
         run: modal run modal_app.py::warmup
         timeout-minutes: 60
 
