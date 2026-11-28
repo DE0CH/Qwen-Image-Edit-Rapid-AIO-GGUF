@@ -15,6 +15,7 @@ Configuration via environment variables:
   GGUF_URL   - legacy alias for MODEL_URL
   BASE_REPO  - base pipeline repo (default Qwen/Qwen-Image-Edit-2511)
   LOW_VRAM   - set to any value to enable model CPU offload
+  LORA_REPO, LORA_WEIGHT_NAME, LORA_SCALE - optional compatible adapter
 """
 
 import os
@@ -45,7 +46,7 @@ def _parse_hf_url(url: str):
     return m.group(1), m.group(2), m.group(3)
 
 
-def _load_transformer(model_url: str, base_repo: str):
+def _load_transformer(model_url: str, base_repo: str, defer_casting: bool = False):
     import torch
     from diffusers import QwenImageTransformer2DModel
 
@@ -96,6 +97,17 @@ def _load_transformer(model_url: str, base_repo: str):
     if unexpected:
         print(f"[inference] ignoring {len(unexpected)} unexpected keys: {unexpected[:3]}")
 
+    if defer_casting:
+        # PEFT must see normal precision base weights when injecting an adapter.
+        return transformer.to(dtype=torch.bfloat16)
+
+    _enable_fp8_casting(transformer)
+    return transformer
+
+
+def _enable_fp8_casting(transformer):
+    import torch
+
     # Layerwise-casting hooks only attach to Linear/Conv layers, and both the
     # default skip patterns and the model class's own
     # _skip_layerwise_casting_patterns exclude further modules (anything named
@@ -124,7 +136,7 @@ def _load_transformer(model_url: str, base_repo: str):
     transformer.enable_layerwise_casting(
         storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16
     )
-    return transformer
+
 
 
 def load_pipeline(device: str = "cuda"):
@@ -138,10 +150,28 @@ def load_pipeline(device: str = "cuda"):
     )
     base_repo = os.environ.get("BASE_REPO", DEFAULT_BASE_REPO)
 
-    transformer = _load_transformer(model_url, base_repo)
+    lora_repo = os.environ.get("LORA_REPO", "").strip()
+    if lora_repo and model_url.endswith(".gguf"):
+        raise ValueError("Adapter loading in this implementation requires a safetensors checkpoint")
+    transformer = _load_transformer(model_url, base_repo, defer_casting=bool(lora_repo))
     pipe = QwenImageEditPlusPipeline.from_pretrained(
         base_repo, transformer=transformer, torch_dtype=torch.bfloat16
     )
+    if lora_repo:
+        import math
+
+        scale = float(os.environ.get("LORA_SCALE") or "1.0")
+        if not math.isfinite(scale) or not 0 <= scale <= 2:
+            raise ValueError("LORA_SCALE must be between 0 and 2")
+        kwargs = {"adapter_name": "custom"}
+        if weight_name := os.environ.get("LORA_WEIGHT_NAME"):
+            kwargs["weight_name"] = weight_name
+        pipe.load_lora_weights(lora_repo, **kwargs)
+        if "custom" not in pipe.get_list_adapters().get("transformer", []):
+            raise RuntimeError("Adapter did not load into the transformer")
+        pipe.set_adapters(["custom"], adapter_weights=[scale])
+        _enable_fp8_casting(pipe.transformer)
+        print("[inference] Custom adapter loaded")
     if os.environ.get("LOW_VRAM"):
         pipe.enable_model_cpu_offload()
     else:
