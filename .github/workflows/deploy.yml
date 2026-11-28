@@ -20,14 +20,14 @@ jobs:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
-      MODAL_GPU: ${{ vars.MODAL_GPU }}
-      MODEL_URL: ${{ vars.MODEL_URL }}
-      GGUF_URL: ${{ vars.GGUF_URL }}
-      BASE_REPO: ${{ vars.BASE_REPO }}
-      LORA_REPO: ${{ vars.LORA_REPO }}
-      LORA_WEIGHT_NAME: ${{ vars.LORA_WEIGHT_NAME }}
-      LORA_SCALE: ${{ vars.LORA_SCALE }}
-      LOW_VRAM: ${{ vars.LOW_VRAM }}
+      MODAL_GPU: L40S
+      MODEL_URL: https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO/blob/main/v23/Qwen-Rapid-AIO-NSFW-v23.safetensors
+      GGUF_URL: ""
+      BASE_REPO: Qwen/Qwen-Image-Edit-2511
+      LORA_REPO: prithivMLmods/Qwen-Image-Edit-2511-Ultra-Realistic-Portrait
+      LORA_WEIGHT_NAME: URP_10.safetensors
+      LORA_SCALE: "0.5"
+      LOW_VRAM: "1"
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     outputs:
       endpoint_url: ${{ steps.deploy.outputs.endpoint_url }}
@@ -36,8 +36,8 @@ jobs:
         id: creds
         run: |
           if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::MODAL_TOKEN_ID / MODAL_TOKEN_SECRET secrets are not set - skipping Modal deploy. Add them in Settings -> Secrets and variables -> Actions."
+            echo "::error::MODAL_TOKEN_ID or MODAL_TOKEN_SECRET is missing. Add them in Settings -> Secrets and variables -> Actions."
+            exit 1
           else
             if [ -z "$MODAL_AUTH_TOKEN" ]; then
               echo "::error::Set MODAL_AUTH_TOKEN to protect your private editor."
@@ -53,6 +53,10 @@ jobs:
         if: steps.creds.outputs.configured == 'true'
         with:
           python-version: "3.11"
+
+      - name: Validate Python syntax
+        if: steps.creds.outputs.configured == 'true'
+        run: python -m compileall -q common modal_app.py
 
       - name: Install Modal CLI
         if: steps.creds.outputs.configured == 'true'
