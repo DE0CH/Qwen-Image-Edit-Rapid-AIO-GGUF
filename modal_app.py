@@ -38,7 +38,7 @@ hf_cache = modal.Volume.from_name(f"{APP_NAME}-hf-cache", create_if_missing=True
 # Deploy-time configuration forwarded into the containers.
 model_env = {
     k: v
-    for k in ("MODEL_URL", "GGUF_URL", "BASE_REPO", "LOW_VRAM", "HF_TOKEN")
+    for k in ("MODEL_URL", "GGUF_URL", "BASE_REPO", "LOW_VRAM", "HF_TOKEN", "LORA_REPO", "LORA_WEIGHT_NAME", "LORA_SCALE")
     if (v := os.environ.get(k))
 }
 model_secret = modal.Secret.from_dict(model_env)
@@ -54,6 +54,7 @@ gpu_image = (
         "diffusers>=0.36.0",
         "transformers>=4.55.0",
         "accelerate>=1.2.0",
+        "peft>=0.17.0",
         "gguf>=0.13.0",
         "safetensors>=0.4.5",
         "sentencepiece",
@@ -76,11 +77,11 @@ app = modal.App(APP_NAME)
 @app.cls(
     image=gpu_image,
     gpu=GPU_TYPE,
-    memory=49152,  # FP8 AIO load peaks well above the default allocation
+    memory=81920 if model_env.get("LORA_REPO") else 49152,  # CPU BF16 staging for adapter injection
     volumes={CACHE_DIR: hf_cache},
     secrets=[model_secret],
     timeout=1800,
-    scaledown_window=300,
+    scaledown_window=60,
 )
 class Model:
     @modal.enter()
@@ -140,7 +141,7 @@ def _validated(payload: dict) -> dict:
     image=web_image,
     secrets=[web_secret],
     timeout=1800,
-    scaledown_window=300,
+    scaledown_window=60,
 )
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app()
