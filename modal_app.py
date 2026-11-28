@@ -14,7 +14,7 @@ Serves (on one https://<workspace>--qwen-image-edit-rapid-web.modal.run URL):
 Deploy-time environment variables (all optional, baked in at deploy):
   MODAL_GPU        GPU type for inference (default L40S)
   MODEL_URL        which checkpoint to serve (.safetensors AIO or .gguf;
-                   default Phr00t Rapid AIO SFW v23)
+                   default Phr00t Rapid AIO v23)
   BASE_REPO        base diffusers repo (default Qwen/Qwen-Image-Edit-2511)
   LOW_VRAM         enable CPU offload (for smaller GPUs)
   HF_TOKEN         Hugging Face token for downloads (not usually needed)
@@ -82,6 +82,7 @@ app = modal.App(APP_NAME)
     secrets=[model_secret],
     timeout=1800,
     scaledown_window=60,
+    max_containers=1,
 )
 class Model:
     @modal.enter()
@@ -107,6 +108,7 @@ class Model:
             true_cfg_scale=float(payload.get("true_cfg_scale") or 1.0),
             num_inference_steps=int(payload.get("num_inference_steps") or 4),
             num_images=int(payload.get("num_images") or 1),
+            portrait_enhancement=payload.get("portrait_enhancement", True),
         )
         return {"images": [pil_to_b64(img) for img in outputs], "seed": seed}
 
@@ -123,6 +125,9 @@ def _validated(payload: dict) -> dict:
         raise ValueError("'images' must be a non-empty list of base64 strings")
     if len(images) > 3:
         raise ValueError("at most 3 input images are supported")
+    portrait = payload.get("portrait_enhancement", True)
+    if not isinstance(portrait, bool):
+        raise ValueError("portrait_enhancement must be a boolean")
     seed = payload.get("seed")
     if seed is None:
         seed = random.randint(0, MAX_SEED)
@@ -134,6 +139,7 @@ def _validated(payload: dict) -> dict:
         "true_cfg_scale": float(payload.get("true_cfg_scale") or 1.0),
         "num_inference_steps": min(max(int(payload.get("num_inference_steps") or 4), 1), 50),
         "num_images": min(max(int(payload.get("num_images") or 1), 1), 4),
+        "portrait_enhancement": portrait,
     }
 
 
@@ -170,7 +176,7 @@ def web():
             raise fastapi.HTTPException(status_code=422, detail=str(e))
         return Model().generate.remote(payload)
 
-    def edit_fn(images, prompt, negative_prompt, seed, true_cfg_scale, num_inference_steps, num_images):
+    def edit_fn(images, prompt, negative_prompt, seed, true_cfg_scale, num_inference_steps, num_images, portrait_enhancement=True):
         payload = {
             "images": [pil_to_b64(img) for img in images],
             "prompt": prompt,
@@ -179,11 +185,12 @@ def web():
             "true_cfg_scale": true_cfg_scale,
             "num_inference_steps": num_inference_steps,
             "num_images": num_images,
+            "portrait_enhancement": portrait_enhancement,
         }
         result = Model().generate.remote(_validated(payload))
         return [b64_to_pil(s) for s in result["images"]]
 
-    demo = build_ui(edit_fn, subtitle="_Running on [Modal](https://modal.com)._")
+    demo = build_ui(edit_fn, subtitle="_Running on [Modal](https://modal.com)._", portrait_control=True)
     gradio_auth = ("user", auth_token) if auth_token else None
     return mount_gradio_app(api, demo, path="/", auth=gradio_auth)
 
@@ -206,7 +213,7 @@ def warmup():
             "images": [b64],
             "prompt": "add a small red circle in the center",
             "seed": 0,
-            "num_inference_steps": 1,
+            "num_inference_steps": 4,
             "num_images": 1,
         }
     )
