@@ -97,6 +97,7 @@ def _load_transformer(model_url: str, base_repo: str, defer_casting: bool = Fals
     if unexpected:
         print(f"[inference] ignoring {len(unexpected)} unexpected keys: {unexpected[:3]}")
 
+    del state
     if defer_casting:
         # PEFT must see normal precision base weights when injecting an adapter.
         return transformer.to(dtype=torch.bfloat16)
@@ -177,6 +178,7 @@ def load_pipeline(device: str = "cuda"):
     else:
         pipe.to(device)
     pipe.set_progress_bar_config(disable=None)
+    print(f"[inference] Checkpoint: {model_url}; adapter: {lora_repo or 'none'}")
     return pipe
 
 
@@ -189,6 +191,7 @@ def run_edit(
     true_cfg_scale: float = 1.0,
     num_inference_steps: int = 4,
     num_images: int = 1,
+    portrait_enhancement: bool = True,
 ):
     import torch
 
@@ -197,6 +200,12 @@ def run_edit(
     images = [limit_size(img.convert("RGB")) for img in images[:MAX_IMAGES_IN]]
     num_inference_steps = max(1, min(int(num_inference_steps), MAX_STEPS))
     num_images = max(1, min(int(num_images), MAX_IMAGES_OUT))
+
+    if os.environ.get("LORA_REPO", "").strip():
+        if portrait_enhancement:
+            pipe.enable_lora()
+        else:
+            pipe.disable_lora()
 
     result = pipe(
         image=images,
