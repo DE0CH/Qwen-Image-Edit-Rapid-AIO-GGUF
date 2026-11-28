@@ -1,9 +1,14 @@
 name: Deploy
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [lora-support]
+  workflow_dispatch:
+    inputs:
+      warmup:
+        description: "Run one test edit (uses GPU credits)"
+        type: boolean
+        default: false
 
 concurrency:
   group: deploy
@@ -11,17 +16,21 @@ concurrency:
 
 jobs:
   deploy-modal:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Deploy configured portrait editor once') }}
     name: Deploy backend to Modal
     runs-on: ubuntu-latest
     env:
       MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
       MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
       MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
-      MODAL_GPU: ${{ vars.MODAL_GPU }}
-      MODEL_URL: ${{ vars.MODEL_URL }}
-      GGUF_URL: ${{ vars.GGUF_URL }}
-      BASE_REPO: ${{ vars.BASE_REPO }}
-      LOW_VRAM: ${{ vars.LOW_VRAM }}
+      MODAL_GPU: L40S
+      MODEL_URL: https://huggingface.co/Phr00t/Qwen-Image-Edit-Rapid-AIO/blob/main/v23/Qwen-Rapid-AIO-NSFW-v23.safetensors
+      GGUF_URL: ""
+      BASE_REPO: Qwen/Qwen-Image-Edit-2511
+      LORA_REPO: prithivMLmods/Qwen-Image-Edit-2511-Ultra-Realistic-Portrait
+      LORA_WEIGHT_NAME: URP_10.safetensors
+      LORA_SCALE: "0.5"
+      LOW_VRAM: "1"
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
     outputs:
       endpoint_url: ${{ steps.deploy.outputs.endpoint_url }}
@@ -30,9 +39,13 @@ jobs:
         id: creds
         run: |
           if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::MODAL_TOKEN_ID / MODAL_TOKEN_SECRET secrets are not set - skipping Modal deploy. Add them in Settings -> Secrets and variables -> Actions."
+            echo "::error::MODAL_TOKEN_ID or MODAL_TOKEN_SECRET is missing. Add them in Settings -> Secrets and variables -> Actions."
+            exit 1
           else
+            if [ -z "$MODAL_AUTH_TOKEN" ]; then
+              echo "::error::Set MODAL_AUTH_TOKEN to protect your private editor."
+              exit 1
+            fi
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -43,6 +56,10 @@ jobs:
         if: steps.creds.outputs.configured == 'true'
         with:
           python-version: "3.11"
+
+      - name: Validate Python syntax
+        if: steps.creds.outputs.configured == 'true'
+        run: python -m compileall -q common modal_app.py
 
       - name: Install Modal CLI
         if: steps.creds.outputs.configured == 'true'
@@ -63,52 +80,8 @@ jobs:
           echo "### Modal backend deployed" >> "$GITHUB_STEP_SUMMARY"
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Warm up model (first run downloads ~35 GB of weights)
-        if: steps.creds.outputs.configured == 'true'
+      - name: Warm up model (first run downloads weights)
+        if: steps.creds.outputs.configured == 'true' && (github.event_name == 'push' || inputs.warmup)
         run: modal run modal_app.py::warmup
         timeout-minutes: 60
 
-  deploy-space:
-    name: Deploy standalone ZeroGPU Space to Hugging Face
-    runs-on: ubuntu-latest
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HF_SPACE_ID: ${{ vars.HF_SPACE_ID }}
-      SPACE_MODE: ${{ vars.SPACE_MODE || 'local' }}
-      MODEL_URL: ${{ vars.MODEL_URL }}
-      GGUF_URL: ${{ vars.GGUF_URL }}
-      BASE_REPO: ${{ vars.BASE_REPO }}
-      MODAL_ENDPOINT_URL: ${{ vars.MODAL_ENDPOINT_URL }}
-      MODAL_AUTH_TOKEN: ${{ secrets.MODAL_AUTH_TOKEN }}
-    steps:
-      - name: Check Hugging Face credentials
-        id: creds
-        run: |
-          if [ -z "$HF_TOKEN" ]; then
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::HF_TOKEN secret is not set - skipping Space deploy. Add it in Settings -> Secrets and variables -> Actions."
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.creds.outputs.configured == 'true'
-
-      - uses: actions/setup-python@v5
-        if: steps.creds.outputs.configured == 'true'
-        with:
-          python-version: "3.11"
-
-      - name: Install huggingface_hub
-        if: steps.creds.outputs.configured == 'true'
-        run: pip install "huggingface_hub>=0.26.0"
-
-      - name: Deploy Space
-        if: steps.creds.outputs.configured == 'true'
-        run: |
-          python scripts/deploy_space.py | tee space.log
-          SPACE_URL=$(grep -oE 'https://huggingface.co/spaces/[^ ]+' space.log | head -n1)
-          if [ -n "$SPACE_URL" ]; then
-            echo "### Hugging Face Space deployed" >> "$GITHUB_STEP_SUMMARY"
-            echo "$SPACE_URL" >> "$GITHUB_STEP_SUMMARY"
-          fi

@@ -105,9 +105,9 @@ def _prune_jobs() -> None:
             _JOBS.pop(jid, None)
 
 
-def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
+def build_ui(edit_fn, subtitle: str = "", portrait_control: bool = False) -> gr.Blocks:
     def _worker(job_id, images, prompt, negative_prompt, seed,
-                true_cfg_scale, num_inference_steps, num_images):
+                true_cfg_scale, num_inference_steps, num_images, portrait_enhancement):
         """Run the (potentially GPU-bound) edit off the request thread."""
         try:
             outputs = edit_fn(
@@ -118,6 +118,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                 true_cfg_scale=true_cfg_scale,
                 num_inference_steps=num_inference_steps,
                 num_images=num_images,
+                **({"portrait_enhancement": portrait_enhancement} if portrait_control else {}),
             )
             _set_job(job_id, status="done", images=outputs, seed=seed, error=None)
         except gr.Error as e:
@@ -134,6 +135,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
         true_cfg_scale,
         num_inference_steps,
         num_images,
+        portrait_enhancement,
     ):
         """Validate, kick off a detached job, and hand its id to the browser."""
         images = _to_pil_list(gallery)
@@ -159,6 +161,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                 float(true_cfg_scale),
                 int(num_inference_steps),
                 int(num_images),
+                bool(portrait_enhancement),
             ),
             daemon=True,
         )
@@ -242,6 +245,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
                     placeholder="e.g. Change the background to a snowy mountain at sunset",
                     lines=2,
                 )
+                portrait = gr.Checkbox(label="Realistic portrait enhancement", value=True, visible=portrait_control)
                 run_button = gr.Button("Edit", variant="primary")
                 with gr.Accordion("Advanced settings", open=False):
                     negative_prompt = gr.Textbox(
@@ -291,6 +295,7 @@ def build_ui(edit_fn, subtitle: str = "") -> gr.Blocks:
             true_cfg_scale,
             num_inference_steps,
             num_images,
+            portrait,
         ]
         submit_outputs = [job_state, poll_timer, status, result]
         render_outputs = [result, seed, poll_timer, status]
