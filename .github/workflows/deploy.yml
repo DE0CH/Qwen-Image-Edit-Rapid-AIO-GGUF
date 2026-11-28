@@ -1,8 +1,6 @@
 name: Deploy
 
 on:
-  push:
-    branches: [lora-support]
   workflow_dispatch:
     inputs:
       warmup:
@@ -16,7 +14,6 @@ concurrency:
 
 jobs:
   deploy-modal:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.head_commit.message == 'Deploy configured portrait editor once') }}
     name: Deploy backend to Modal
     runs-on: ubuntu-latest
     env:
@@ -59,11 +56,15 @@ jobs:
 
       - name: Validate Python syntax
         if: steps.creds.outputs.configured == 'true'
-        run: python -m compileall -q common modal_app.py
+        run: |
+          python -m compileall -q common modal_app.py tests
+          python -m unittest discover -s tests -v
 
       - name: Install Modal CLI
         if: steps.creds.outputs.configured == 'true'
-        run: pip install modal pillow
+        run: |
+          pip install modal pillow
+          pip check
 
       - name: Deploy to Modal
         if: steps.creds.outputs.configured == 'true'
@@ -81,7 +82,7 @@ jobs:
           echo "Web UI + API: $URL" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Warm up model (first run downloads weights)
-        if: steps.creds.outputs.configured == 'true' && (github.event_name == 'push' || inputs.warmup)
+        if: steps.creds.outputs.configured == 'true' && inputs.warmup
         run: modal run modal_app.py::warmup
         timeout-minutes: 60
 
