@@ -99,6 +99,10 @@ class Model:
 
         images = [b64_to_pil(s) for s in payload["images"]]
         seed = int(payload.get("seed") or 0)
+        import time
+        import torch
+        torch.cuda.reset_peak_memory_stats()
+        started = time.monotonic()
         outputs = run_edit(
             self.pipe,
             images,
@@ -110,6 +114,10 @@ class Model:
             num_images=int(payload.get("num_images") or 1),
             portrait_enhancement=payload.get("portrait_enhancement", True),
         )
+        if len(outputs) != int(payload.get("num_images") or 1):
+            raise RuntimeError("Unexpected number of outputs")
+        torch.cuda.synchronize()
+        print(f"[inference] elapsed={time.monotonic()-started:.1f}s peak_allocated_gib={torch.cuda.max_memory_allocated()/2**30:.2f}")
         return {"images": [pil_to_b64(img) for img in outputs], "seed": seed}
 
 
@@ -117,12 +125,17 @@ def _validated(payload: dict) -> dict:
     """Normalize an /v1/edit request payload, raising ValueError on bad input."""
     if not isinstance(payload, dict):
         raise ValueError("request body must be a JSON object")
-    prompt = (payload.get("prompt") or "").strip()
+    raw_prompt = payload.get("prompt")
+    if not isinstance(raw_prompt, str):
+        raise ValueError("prompt must be a string")
+    prompt = raw_prompt.strip()
     if not prompt:
         raise ValueError("'prompt' is required")
     images = payload.get("images") or []
     if not isinstance(images, list) or not images:
         raise ValueError("'images' must be a non-empty list of base64 strings")
+    if any(not isinstance(image, str) or not image for image in images):
+        raise ValueError("every image must be a nonempty base64 string")
     if len(images) > 3:
         raise ValueError("at most 3 input images are supported")
     portrait = payload.get("portrait_enhancement", True)
@@ -159,6 +172,8 @@ def web():
     from common.ui import build_ui
 
     auth_token = os.environ.get("MODAL_AUTH_TOKEN", "")
+    if not auth_token:
+        raise RuntimeError("MODAL_AUTH_TOKEN is required")
     api = fastapi.FastAPI(title="Qwen Image Edit Rapid AIO GGUF")
 
     @api.get("/health")
@@ -174,6 +189,11 @@ def web():
             payload = _validated(payload)
         except (ValueError, TypeError) as e:
             raise fastapi.HTTPException(status_code=422, detail=str(e))
+        try:
+            for encoded in payload["images"]:
+                b64_to_pil(encoded)
+        except Exception:
+            raise fastapi.HTTPException(status_code=422, detail="invalid input image")
         return Model().generate.remote(payload)
 
     def edit_fn(images, prompt, negative_prompt, seed, true_cfg_scale, num_inference_steps, num_images, portrait_enhancement=True):
@@ -208,13 +228,22 @@ def warmup():
     img.save(buf, format="PNG")
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
-    result = Model().generate.remote(
-        {
-            "images": [b64],
-            "prompt": "add a small red circle in the center",
-            "seed": 0,
-            "num_inference_steps": 4,
-            "num_images": 1,
-        }
-    )
-    print(f"warmup OK — got {len(result['images'])} image(s) back")
+    import time
+
+    for enabled in (False, True):
+        started = time.monotonic()
+        result = Model().generate.remote(
+            {
+                "images": [b64],
+                "prompt": "add a small red circle in the center",
+                "seed": 0,
+                "num_inference_steps": 4,
+                "num_images": 1,
+                "portrait_enhancement": enabled,
+            }
+        )
+        assert len(result["images"]) == 1, "Expected one output"
+        output = Image.open(io.BytesIO(base64.b64decode(result["images"][0])))
+        output.load()
+        assert output.width > 0 and output.height > 0, "Invalid image"
+        print(f"warmup OK — adapter={enabled}, size={output.size}, elapsed={time.monotonic()-started:.1f}s")
